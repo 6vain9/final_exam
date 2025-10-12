@@ -1,13 +1,94 @@
-%YAML:1.0
----
-cameraMatrix: !!opencv-matrix
-   rows: 3
-   cols: 3
-   dt: d
-   data: [ 1756.864643, 0., 737.459985, 0., 1756.430832, 598.425840, 0., 0.,
-       1. ]
-distCoeffs: !!opencv-matrix
-   rows: 1
-   cols: 5
-   dt: d
-   data: [ -0.235340, 0.209593, 0.002765, 0.000026, 0. ]
+# 相机内参配置文件
+camera:
+  # 相机内参矩阵
+  matrix:
+    fx: 1756.864643
+    fy: 1756.430832
+    cx: 737.459985
+    cy: 598.425840
+  
+  # 畸变系数
+  distortion:
+    k1: -0.235340
+    k2: 0.209593
+    p1: 0.002765
+    p2: 0.000026
+    k3: 0.000000
+
+# HSV颜色阈值
+hsv_threshold:
+  lower:
+    h: 86
+    s: 0
+    v: 149
+  upper:
+    h: 110
+    s: 214
+    v: 255
+
+# 预处理参数
+preprocessing:
+  # 双边滤波参数
+  bilateral_filter:
+    d: 9
+    sigma_color: 75
+    sigma_space: 75
+  
+  # V通道阈值
+  v_threshold: 200
+
+# 识别参数
+detection:
+  # R标志检测
+  r_marker:
+    min_area: 50
+    max_area: 800
+  
+  # 扇叶检测
+  blade:
+    min_area: 600
+    min_circularity: 0.65
+    max_circularity: 0.84
+    min_child_contours: 3
+    min_white_pixels: 2200
+    min_fill_ratio: 0.8
+  
+  # 圆形遮罩半径（用于遮盖连接杆）
+  mask_circle_radius: 95
+
+# 能量机关物理参数（单位：mm，根据规则手册图纸）
+rune_params:
+  # R标志尺寸
+  r_marker:
+    diameter: 106  # R标志直径
+    radius: 53     # R标志半径
+  
+  # 扇叶尺寸
+  blade:
+    armor_width: 372         # 装甲板宽度
+    armor_height: 382        # 装甲板高度
+    ring_outer_diameter: 308 # 外圆直径
+    ring_inner_diameter: 300 # 内圆直径（有效检测区）
+    ring_radius: 150         # 圆环半径
+    distance_to_center: 700  # 扇叶中心到旋转轴的距离
+  
+  # 整体布局
+  layout:
+    num_blades: 5           # 扇叶数量
+    blade_angle_spacing: 72 # 扇叶间隔角度（度）
+    height_from_ground: 2300 # 能量机关离地高度
+    base_height: 300        # 底座高度
+    rune_diameter: 1400     # 能量机关直径
+  
+  # 预测参数
+  prediction:
+    time_ahead: 0.4  # 预测时间（秒）
+    
+  # 运动学参数（根据任务文档）
+  kinematics:
+    # spd = A * sin(ω*t + φ) + B
+    # 参数范围待标定
+    a_range: [0.780, 1.045]  # 振幅A的范围
+    omega: 1.884             # 角频率ω
+    phi_range: [0, 6.28]     # 相位φ的范围
+    b_range: [1.305, 2.090]  # 偏移B的范围
