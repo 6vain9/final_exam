@@ -1,15 +1,56 @@
 #include "../include/rune_detector.h"
 #include <iostream>
-#include <iomanip>
-#include <sstream>
 #include <cmath>
 
 RuneDetector::RuneDetector() 
-    : lower_hsv_(86, 0, 149)
+    : R_RADIUS(53.0f)
+    , BLADE_RING_RADIUS(152.0f)
+    , BLADE_DISTANCE(700.0f)
+    , lower_hsv_(86, 0, 149)
     , upper_hsv_(110, 214, 255)
-    , r_center_found_(false)
+    , bilateral_d_(9)
+    , bilateral_sigma_color_(75)
+    , bilateral_sigma_space_(75)
+    , v_threshold_(200)
+    , r_marker_min_area_(50)
+    , r_marker_max_area_(800)
+    , blade_min_area_(600)
+    , blade_min_circularity_(0.65)
+    , blade_max_circularity_(0.84)
+    , blade_min_child_contours_(3)
+    , blade_min_white_pixels_(2200)
+    , blade_min_fill_ratio_(0.8)
+    , mask_circle_radius_(95)
     , r_pose_computed_(false)
-    , mask_circle_radius_(95) {
+    , r_center_found_(false)
+    , blade_angle_(0.0) {
+}
+
+void RuneDetector::setConfig(const HSVThreshold& hsv,
+                             const PreprocessingConfig& preproc,
+                             const DetectionConfig& detect,
+                             const RuneParams& rune) {
+    lower_hsv_ = hsv.lower;
+    upper_hsv_ = hsv.upper;
+    
+    bilateral_d_ = preproc.bilateral_d;
+    bilateral_sigma_color_ = preproc.bilateral_sigma_color;
+    bilateral_sigma_space_ = preproc.bilateral_sigma_space;
+    v_threshold_ = preproc.v_threshold;
+    
+    r_marker_min_area_ = detect.r_marker_min_area;
+    r_marker_max_area_ = detect.r_marker_max_area;
+    blade_min_area_ = detect.blade_min_area;
+    blade_min_circularity_ = detect.blade_min_circularity;
+    blade_max_circularity_ = detect.blade_max_circularity;
+    blade_min_child_contours_ = detect.blade_min_child_contours;
+    blade_min_white_pixels_ = detect.blade_min_white_pixels;
+    blade_min_fill_ratio_ = detect.blade_min_fill_ratio;
+    mask_circle_radius_ = detect.mask_circle_radius;
+    
+    R_RADIUS = rune.r_radius;
+    BLADE_RING_RADIUS = rune.blade_ring_radius;
+    BLADE_DISTANCE = rune.blade_distance_to_center;
 }
 
 void RuneDetector::initCameraParams(const cv::Mat& cameraMatrix, const cv::Mat& distCoeffs) {
@@ -20,12 +61,13 @@ void RuneDetector::initCameraParams(const cv::Mat& cameraMatrix, const cv::Mat& 
 cv::Mat RuneDetector::preprocessImage(const cv::Mat& img) {
     cv::Mat filtered_image, imgHSV, mask, mask_v, final_mask;
     
-    cv::bilateralFilter(img, filtered_image, 9, 75, 75);
+    cv::bilateralFilter(img, filtered_image, bilateral_d_, 
+                       bilateral_sigma_color_, bilateral_sigma_space_);
     cv::cvtColor(filtered_image, imgHSV, cv::COLOR_BGR2HSV);
     
     std::vector<cv::Mat> hsv_channels;
     cv::split(imgHSV, hsv_channels);
-    cv::threshold(hsv_channels[2], mask_v, 200, 255, cv::THRESH_BINARY);
+    cv::threshold(hsv_channels[2], mask_v, v_threshold_, 255, cv::THRESH_BINARY);
     
     cv::inRange(imgHSV, lower_hsv_, upper_hsv_, mask);
     cv::bitwise_and(mask_v, mask, final_mask);
@@ -55,7 +97,7 @@ bool RuneDetector::detectRCenter(const cv::Mat& mask, cv::Point2f& r_center) {
         if (contours[i].size() < 5) continue;
         
         double area = cv::contourArea(contours[i]);
-        if (area < 100 || area > 1000) continue;
+        if (area < r_marker_min_area_ || area > r_marker_max_area_) continue;
         if (hierarchy[i][2] != -1) continue;
         
         cv::RotatedRect min_rect = cv::minAreaRect(contours[i]);
@@ -96,11 +138,7 @@ bool RuneDetector::detectRCenter(const cv::Mat& mask, cv::Point2f& r_center) {
               });
     
     r_center = candidates[0].center;
-    
-    std::cout << "\n✓ R标志检测成功！" << std::endl;
-    std::cout << "  位置: (" << r_center.x << ", " << r_center.y << ")" << std::endl;
-    std::cout << "  面积: " << candidates[0].area << " 像素²" << std::endl;
-    std::cout << "  旋转角度: " << candidates[0].angle << "° (应接近0)" << std::endl;
+    std::cout << "R marker detected at (" << r_center.x << ", " << r_center.y << ")" << std::endl;
     
     return true;
 }
@@ -126,7 +164,7 @@ bool RuneDetector::extractRFeaturePoints(const cv::Mat& mask, const cv::Point2f&
         if (hierarchy[i][2] != -1) continue;
         
         double area = cv::contourArea(contours[i]);
-        if (area < 100 || area > 1000) continue;
+        if (area < r_marker_min_area_ || area > r_marker_max_area_) continue;
         
         cv::Moments m = cv::moments(contours[i]);
         if (m.m00 == 0) continue;
@@ -194,10 +232,10 @@ bool RuneDetector::detectBlades(const cv::Mat& mask, std::vector<std::vector<cv:
     
     for (size_t i = 0; i < contours.size(); i++) {
         double area = cv::contourArea(contours[i]);
-        if (area < 600) continue;
+        if (area < blade_min_area_) continue;
         
         double circularity = computeCircularity(contours[i]);
-        if (circularity < 0.65 || circularity > 0.84) continue;
+        if (circularity < blade_min_circularity_ || circularity > blade_max_circularity_) continue;
         
         int child_count = 0;
         int child_idx = hierarchy[i][2];
@@ -205,7 +243,7 @@ bool RuneDetector::detectBlades(const cv::Mat& mask, std::vector<std::vector<cv:
             child_count++;
             child_idx = hierarchy[child_idx][0];
         }
-        if (child_count < 3) continue;
+        if (child_count < blade_min_child_contours_) continue;
         
         cv::Mat contour_mask = cv::Mat::zeros(mask.size(), CV_8UC1);
         std::vector<std::vector<cv::Point>> temp_contours = {contours[i]};
@@ -215,10 +253,10 @@ bool RuneDetector::detectBlades(const cv::Mat& mask, std::vector<std::vector<cv:
         cv::bitwise_and(mask, contour_mask, contour_region);
         int white_pixels = cv::countNonZero(contour_region);
         
-        if (white_pixels < 2200) continue;
+        if (white_pixels < blade_min_white_pixels_) continue;
         
         double fill_ratio = computeFillRatio(mask, contours[i]);
-        if (fill_ratio < 0.8) continue;
+        if (fill_ratio < blade_min_fill_ratio_) continue;
         
         blades.push_back(contours[i]);
     }
@@ -237,7 +275,6 @@ bool RuneDetector::extractBladeFeaturePoints(const std::vector<cv::Point>& conto
     float b = ellipse.size.height / 2.0f;
     float angle = ellipse.angle * CV_PI / 180.0f;
     
-    // 提取椭圆上的4个关键点（右、下、左、上）
     for (int i = 0; i < 4; i++) {
         float theta = i * CV_PI / 2;
         cv::Point2f pt;
@@ -257,9 +294,7 @@ double RuneDetector::estimateBladeAngle(const cv::Point2f& blade_center) {
     float dx = blade_center.x - r_center_.x;
     float dy = blade_center.y - r_center_.y;
     
-    double angle = atan2(dy, dx);
-    
-    return angle;
+    return atan2(dy, dx);
 }
 
 cv::Point3f RuneDetector::cameraToWorld(const cv::Point3f& point_cam) {
@@ -287,11 +322,9 @@ cv::Point3f RuneDetector::worldToCamera(const cv::Point3f& point_world) {
 bool RuneDetector::solvePnPForR(const std::vector<cv::Point2f>& imagePoints, 
                                  cv::Mat& rvec, cv::Mat& tvec) {
     if (imagePoints.size() < 4 || camera_matrix_.empty()) {
-        std::cout << "⚠ R标志solvePnP失败：点数不足或相机参数缺失" << std::endl;
         return false;
     }
     
-    // 根据规则手册：R标志直径106mm，半径53mm
     std::vector<cv::Point3f> objectPoints;
     objectPoints.push_back(cv::Point3f(R_RADIUS, 0, 0));
     objectPoints.push_back(cv::Point3f(0, R_RADIUS, 0));
@@ -303,34 +336,7 @@ bool RuneDetector::solvePnPForR(const std::vector<cv::Point2f>& imagePoints,
                                  rvec, tvec, false, cv::SOLVEPNP_ITERATIVE);
     
     if (success) {
-        std::vector<cv::Point2f> projectedPoints;
-        cv::projectPoints(objectPoints, rvec, tvec, camera_matrix_, 
-                         dist_coeffs_, projectedPoints);
-        
-        double total_error = 0.0;
-        for (size_t i = 0; i < imagePoints.size(); i++) {
-            double error = cv::norm(imagePoints[i] - projectedPoints[i]);
-            total_error += error;
-        }
-        double avg_error = total_error / imagePoints.size();
-        
-        std::cout << "\n========== R标志位姿解算成功 ==========\n";
-        std::cout << "旋转向量 (rvec): [" << rvec.at<double>(0) << ", " 
-                  << rvec.at<double>(1) << ", " << rvec.at<double>(2) << "]\n";
-        std::cout << "平移向量 (tvec): [" << tvec.at<double>(0) << ", " 
-                  << tvec.at<double>(1) << ", " << tvec.at<double>(2) << "] mm\n";
-        std::cout << "R标志到相机的距离: " << cv::norm(tvec) << " mm\n";
-        std::cout << "平均重投影误差: " << avg_error << " 像素\n";
-        
-        if (avg_error < 2.0) {
-            std::cout << "✓ 重投影误差优秀 (< 2像素)\n";
-        } else if (avg_error < 5.0) {
-            std::cout << "⚠ 重投影误差可接受 (< 5像素)\n";
-        } else {
-            std::cout << "✗ 重投影误差较大 (≥ 5像素)，建议检查特征点提取\n";
-        }
-        
-        std::cout << "=========================================\n" << std::endl;
+        std::cout << "R marker pose computed. Distance: " << cv::norm(tvec) << " mm" << std::endl;
     }
     
     return success;
@@ -339,25 +345,20 @@ bool RuneDetector::solvePnPForR(const std::vector<cv::Point2f>& imagePoints,
 bool RuneDetector::solvePnPForBlade(const std::vector<cv::Point2f>& imagePoints, 
                                      cv::Point3f& position_cam,
                                      cv::Point3f& position_world) {
-    if (!r_pose_computed_) {
-        std::cout << "⚠ 无法解算扇叶：需要先计算R标志位姿" << std::endl;
+    if (!r_pose_computed_ || imagePoints.size() < 4 || camera_matrix_.empty()) {
         return false;
     }
     
-    if (imagePoints.size() < 4 || camera_matrix_.empty()) {
-        std::cout << "⚠ 无法进行solvePnP：图像点不足或相机参数缺失" << std::endl;
-        return false;
-    }
-    
-    // 先估算扇叶角度
+    // ä¼°ç®—æ‰‡å¶è§’åº¦
     double blade_angle = estimateBladeAngle(active_blade_center_);
+    blade_angle_ = blade_angle;
     
-    // 定义扇叶在世界坐标系中的位置（以R为原点，XY平面）
+    // å®šä¹‰æ‰‡å¶åœ¨ä¸–ç•Œåæ ‡ç³»ä¸­çš„ä½ç½®
     float blade_center_x = BLADE_DISTANCE * cos(blade_angle);
     float blade_center_y = BLADE_DISTANCE * sin(blade_angle);
     float blade_center_z = 0.0f;
     
-    // 定义扇叶圆环上的4个特征点（世界坐标系）
+    // å®šä¹‰æ‰‡å¶åœ†çŽ¯ä¸Šçš„4ä¸ªç‰¹å¾ç‚¹ï¼ˆä¸–ç•Œåæ ‡ç³»ï¼‰
     std::vector<cv::Point3f> objectPoints_world;
     for (int i = 0; i < 4; i++) {
         float theta = i * CV_PI / 2 + blade_angle;
@@ -366,143 +367,25 @@ bool RuneDetector::solvePnPForBlade(const std::vector<cv::Point2f>& imagePoints,
         objectPoints_world.push_back(cv::Point3f(px, py, 0));
     }
     
-    // 将世界坐标系的点转换到相机坐标系
+    // è½¬æ¢åˆ°ç›¸æœºåæ ‡ç³»
     std::vector<cv::Point3f> objectPoints_camera;
     for (const auto& pt_world : objectPoints_world) {
         objectPoints_camera.push_back(worldToCamera(pt_world));
     }
     
-    // 使用转换后的相机坐标系点进行验证
+    // éªŒè¯
     cv::Mat rvec, tvec;
     bool success = cv::solvePnP(objectPoints_camera, imagePoints, 
                                  camera_matrix_, dist_coeffs_, 
                                  rvec, tvec, false, cv::SOLVEPNP_ITERATIVE);
     
     if (success) {
-        // 扇叶中心在世界坐标系中的位置
         position_world = cv::Point3f(blade_center_x, blade_center_y, blade_center_z);
-        
-        // 转换到相机坐标系
         position_cam = worldToCamera(position_world);
-        
-        // 计算距离验证
-        double distance_to_R = std::sqrt(
-            blade_center_x * blade_center_x + 
-            blade_center_y * blade_center_y + 
-            blade_center_z * blade_center_z
-        );
-        
-        std::cout << "\n========== 扇叶3D位置解算 ==========\n";
-        std::cout << std::fixed << std::setprecision(2);
-        std::cout << "扇叶在世界坐标系的位置: (" 
-                  << position_world.x << ", " 
-                  << position_world.y << ", " 
-                  << position_world.z << ") mm\n";
-        std::cout << "扇叶在相机坐标系的位置: (" 
-                  << position_cam.x << ", " 
-                  << position_cam.y << ", " 
-                  << position_cam.z << ") mm\n";
-        std::cout << "扇叶角度: " << (blade_angle * 180.0 / CV_PI) << "°\n";
-        std::cout << "扇叶到R中心的距离: " << distance_to_R << " mm\n";
-        std::cout << "距离误差: " << std::abs(distance_to_R - BLADE_DISTANCE) << " mm ";
-        
-        if (std::abs(distance_to_R - BLADE_DISTANCE) < 10.0) {
-            std::cout << "✓ 优秀\n";
-        } else if (std::abs(distance_to_R - BLADE_DISTANCE) < 50.0) {
-            std::cout << "⚠ 可接受\n";
-        } else {
-            std::cout << "✗ 较差\n";
-        }
-        
-        std::cout << "=====================================\n";
-        
-        // 详细验证
-        ValidationResult validation = validate3DPosition(
-            objectPoints_camera, imagePoints, rvec, tvec, position_cam
-        );
-        std::cout << validation.message << std::endl;
-        
-        return validation.valid;
+        return true;
     }
     
     return false;
-}
-
-RuneDetector::ValidationResult RuneDetector::validate3DPosition(
-    const std::vector<cv::Point3f>& objectPoints,
-    const std::vector<cv::Point2f>& imagePoints,
-    const cv::Mat& rvec,
-    const cv::Mat& tvec,
-    const cv::Point3f& position_3d
-) {
-    ValidationResult result;
-    result.valid = true;
-    
-    std::vector<cv::Point2f> projectedPoints;
-    cv::projectPoints(objectPoints, rvec, tvec, camera_matrix_, dist_coeffs_, projectedPoints);
-    
-    double total_error = 0.0;
-    for (size_t i = 0; i < imagePoints.size(); i++) {
-        double error = cv::norm(imagePoints[i] - projectedPoints[i]);
-        total_error += error;
-    }
-    result.reprojection_error = total_error / imagePoints.size();
-    
-    cv::Point3f blade_world_pos = cameraToWorld(position_3d);
-    
-    result.distance_to_center = std::sqrt(blade_world_pos.x * blade_world_pos.x + 
-                                          blade_world_pos.y * blade_world_pos.y +
-                                          blade_world_pos.z * blade_world_pos.z);
-    result.distance_error = std::abs(result.distance_to_center - BLADE_DISTANCE);
-    result.z_coordinate = blade_world_pos.z;
-    
-    std::stringstream ss;
-    ss << "\n========== 3D位置验证 ==========\n";
-    ss << std::fixed << std::setprecision(2);
-    
-    ss << "1. 重投影误差: " << result.reprojection_error << " 像素\n";
-    if (result.reprojection_error < 2.0) {
-        ss << "   ✓ 优秀 (< 2像素)\n";
-    } else if (result.reprojection_error < 5.0) {
-        ss << "   ⚠ 可接受 (< 5像素)\n";
-    } else {
-        ss << "   ✗ 较差 (≥ 5像素)\n";
-        result.valid = false;
-    }
-    
-    ss << "\n2. 扇叶到R中心距离（世界坐标系）: " << result.distance_to_center << " mm\n";
-    ss << "   期望值: " << BLADE_DISTANCE << " mm\n";
-    ss << "   误差: " << result.distance_error << " mm\n";
-    if (result.distance_error < 30.0) {
-        ss << "   ✓ 优秀 (< 30mm)\n";
-    } else if (result.distance_error < 100.0) {
-        ss << "   ⚠ 可接受 (< 100mm)\n";
-    } else {
-        ss << "   ✗ 较差 (≥ 100mm)\n";
-        result.valid = false;
-    }
-    
-    ss << "\n3. 世界坐标系Z坐标: " << blade_world_pos.z << " mm\n";
-    if (std::abs(blade_world_pos.z) < 100.0) {
-        ss << "   ✓ 合理范围 (< 100mm)\n";
-    } else {
-        ss << "   ⚠ Z坐标较大，但可能正常（取决于相机角度）\n";
-    }
-    
-    ss << "\n4. 总体评价: ";
-    if (result.valid && result.reprojection_error < 2.0 && result.distance_error < 30.0) {
-        ss << "✓✓✓ 优秀 - 3D解算准确可靠\n";
-    } else if (result.valid) {
-        ss << "✓ 良好 - 3D解算基本可信\n";
-    } else {
-        ss << "✗ 需要改进\n";
-    }
-    
-    ss << "================================\n";
-    
-    result.message = ss.str();
-    
-    return result;
 }
 
 bool RuneDetector::processFrame(const cv::Mat& frame, cv::Mat& result) {
@@ -512,22 +395,19 @@ bool RuneDetector::processFrame(const cv::Mat& frame, cv::Mat& result) {
     
     cv::Mat mask = preprocessImage(frame);
     
-    // 第一步：检测并锁定R标志
+    // æ£€æµ‹å¹¶é”å®šRæ ‡å¿—
     if (!r_center_found_) {
         if (detectRCenter(mask, r_center_)) {
             r_center_found_ = true;
-            std::cout << "========== R标志锁定成功 ==========" << std::endl;
             
-            // 计算R标志位姿
+            // è®¡ç®—Ræ ‡å¿—ä½å§¿
             if (!r_pose_computed_ && camera_matrix_.rows > 0) {
-                std::cout << "正在计算R标志位姿..." << std::endl;
-                
                 std::vector<cv::Point2f> r_image_points;
                 if (extractRFeaturePoints(mask, r_center_, r_image_points)) {
                     if (solvePnPForR(r_image_points, r_rvec_, r_tvec_)) {
                         r_pose_computed_ = true;
                         cv::Rodrigues(r_rvec_, r_rotation_matrix_);
-                        std::cout << "✓ 世界坐标系已建立（基于R标志）" << std::endl;
+                        std::cout << "World coordinate system established" << std::endl;
                     }
                 }
             }
@@ -539,39 +419,34 @@ bool RuneDetector::processFrame(const cv::Mat& frame, cv::Mat& result) {
         }
     }
     
-    // 第二步：在R标志周围检测扇叶
+    // æ£€æµ‹æ‰‡å¶
     cv::Mat masked_image = mask;
     if (r_center_found_) {
         masked_image = createCircleMask(mask, r_center_, mask_circle_radius_);
     }
     
     std::vector<std::vector<cv::Point>> blades;
-    if (detectBlades(masked_image, blades)) {
-        std::cout << "检测到 " << blades.size() << " 个扇叶" << std::endl;
-        
-        if (!blades.empty()) {
-            // 计算第一个扇叶的中心
-            cv::Moments m = cv::moments(blades[0]);
-            if (m.m00 != 0) {
-                active_blade_center_.x = m.m10 / m.m00;
-                active_blade_center_.y = m.m01 / m.m00;
-                
-                // 提取特征点并解算3D位置
-                std::vector<cv::Point2f> imagePoints;
-                if (extractBladeFeaturePoints(blades[0], imagePoints)) {
-                    solvePnPForBlade(imagePoints, active_blade_3d_cam_, active_blade_3d_world_);
-                }
+    if (detectBlades(masked_image, blades) && !blades.empty()) {
+        // è®¡ç®—ç¬¬ä¸€ä¸ªæ‰‡å¶çš„ä¸­å¿ƒ
+        cv::Moments m = cv::moments(blades[0]);
+        if (m.m00 != 0) {
+            active_blade_center_.x = m.m10 / m.m00;
+            active_blade_center_.y = m.m01 / m.m00;
+            
+            // æå–ç‰¹å¾ç‚¹å¹¶è§£ç®—3Dä½ç½®
+            std::vector<cv::Point2f> imagePoints;
+            if (extractBladeFeaturePoints(blades[0], imagePoints)) {
+                solvePnPForBlade(imagePoints, active_blade_3d_cam_, active_blade_3d_world_);
             }
         }
     }
     
-    // 第三步：可视化结果
+    // å¯è§†åŒ–ç»“æžœ
     result = frame.clone();
     
-    // 绘制R标志
+    // ç»˜åˆ¶Ræ ‡å¿—
     if (r_center_found_) {
         cv::circle(result, r_center_, 10, cv::Scalar(0, 0, 255), -1);
-        cv::circle(result, r_center_, mask_circle_radius_, cv::Scalar(255, 0, 0), 2);
         
         int cross_size = 15;
         cv::line(result, r_center_ - cv::Point2f(cross_size, 0), 
@@ -581,16 +456,9 @@ bool RuneDetector::processFrame(const cv::Mat& frame, cv::Mat& result) {
         
         cv::putText(result, "R Center", r_center_ + cv::Point2f(15, -10), 
                     cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 0, 255), 2);
-        
-        // 绘制700mm理论圆（用于验证）
-        if (r_pose_computed_) {
-            float scale = camera_matrix_.at<double>(0,0) / cv::norm(r_tvec_);
-            int radius_pixels = static_cast<int>(BLADE_DISTANCE * scale);
-            cv::circle(result, r_center_, radius_pixels, cv::Scalar(255, 0, 255), 1);
-        }
     }
     
-    // 绘制扇叶
+    // ç»˜åˆ¶æ‰‡å¶
     for (size_t i = 0; i < blades.size(); i++) {
         std::vector<std::vector<cv::Point>> temp = {blades[i]};
         cv::Scalar color = (i == 0) ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 255, 255);
@@ -604,20 +472,15 @@ bool RuneDetector::processFrame(const cv::Mat& frame, cv::Mat& result) {
             if (r_center_found_) {
                 cv::line(result, r_center_, center, cv::Scalar(255, 255, 0), 1);
             }
-            
-            std::string label = "Blade " + std::to_string(i + 1);
-            cv::putText(result, label, center + cv::Point2f(10, -10),
-                       cv::FONT_HERSHEY_SIMPLEX, 0.5, color, 1);
         }
     }
     
-    // 拼接原图和mask
+    // æ‹¼æŽ¥åŽŸå›¾å’Œmask
     cv::Mat mask_display;
     cv::cvtColor(masked_image, mask_display, cv::COLOR_GRAY2BGR);
     
     if (r_center_found_) {
         cv::circle(mask_display, r_center_, 10, cv::Scalar(0, 0, 255), -1);
-        cv::circle(mask_display, r_center_, mask_circle_radius_, cv::Scalar(255, 0, 0), 2);
     }
     
     cv::hconcat(result, mask_display, result);
